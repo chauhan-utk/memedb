@@ -1,0 +1,112 @@
+version: '3.8'
+
+services:
+  couchdb:
+    image: couchdb:latest
+    container_name: memedb-couchdb
+    user: 5984:5984
+    restart: unless-stopped
+    environment:
+      - COUCHDB_USER=${COUCHDB_USER:-memedb}
+      - COUCHDB_PASSWORD_FILE=/run/secrets/couchdb_password
+    volumes:
+      - couchdb_data:/opt/couchdb/data
+      - ./config/docker.ini:/opt/couchdb/etc/local.d/docker.ini:ro
+    networks:
+      - internal
+    secrets:
+      - couchdb_password
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5984/_up"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: memedb-qdrant
+    restart: unless-stopped
+    environment:
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-insecure}
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: memedb-backend
+    restart: unless-stopped
+    environment:
+      - COUCHDB_URL=http://${COUCHDB_USER:-memedb}:${COUCHDB_PASSWORD:-password}@couchdb:5984
+      - QDRANT_URL=http://qdrant:6333
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-insecure}
+      - IMAGES_PATH=/images
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    volumes:
+      - ./images:/images:ro
+    ports:
+      - "8000:8000"
+    networks:
+      - internal
+      - shared-web-network
+    depends_on:
+      couchdb:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - REACT_APP_API_URL=${REACT_APP_API_URL:-http://localhost:8000}
+    container_name: memedb-frontend
+    restart: unless-stopped
+    networks:
+      - shared-web-network
+    environment:
+      - REACT_APP_API_URL=${REACT_APP_API_URL:-http://localhost:8000}
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+networks:
+  internal:
+    driver: bridge
+  shared-web-network:
+    name: shared-web-network
+    external: true
+
+secrets:
+  couchdb_password:
+    file: ./secrets/couchdb_password.txt
+
+volumes:
+  couchdb_data:
+    driver: local
+  qdrant_data:
+    driver: local
